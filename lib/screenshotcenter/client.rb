@@ -15,7 +15,7 @@ module ScreenshotCenter
   class Client
     DEFAULT_BASE_URL = "https://api.screenshotcenter.com/api/v1"
 
-    attr_reader :screenshot, :batch, :account
+    attr_reader :screenshot, :batch, :account, :crawl
 
     # @param api_key  [String]   Your ScreenshotCenter API key (required).
     # @param base_url [String]   Override the base URL (optional).
@@ -33,6 +33,7 @@ module ScreenshotCenter
       @screenshot = ScreenshotNamespace.new(self)
       @batch      = BatchNamespace.new(self)
       @account    = AccountNamespace.new(self)
+      @crawl      = CrawlNamespace.new(self)
     end
 
     # Poll a screenshot until it reaches +finished+ or +error+.
@@ -74,7 +75,23 @@ module ScreenshotCenter
     private
 
     def build_url(endpoint, params)
-      query = URI.encode_www_form({ key: @api_key }.merge(params))
+      merged = { key: @api_key }.merge(params)
+      parts = []
+      merged.each do |k, v|
+        next if v.nil?
+        if v.is_a?(Array)
+          if v.any? { |item| item.is_a?(Hash) }
+            parts << [k.to_s, JSON.generate(v)]
+          else
+            v.each { |item| parts << [k.to_s, item.to_s] }
+          end
+        elsif v.is_a?(Hash)
+          parts << [k.to_s, JSON.generate(v)]
+        else
+          parts << [k.to_s, v.to_s]
+        end
+      end
+      query = URI.encode_www_form(parts)
       "#{@base_url}#{endpoint}?#{query}"
     end
 
@@ -286,6 +303,48 @@ module ScreenshotCenter
       body += "#{file_content}\r\n"
       body += "--#{boundary}--\r\n"
       [body, "multipart/form-data; boundary=#{boundary}"]
+    end
+  end
+
+  class CrawlNamespace
+    def initialize(client)
+      @client = client
+    end
+
+    # @param url      [String] starting URL (required)
+    # @param domain   [String] domain to crawl (required)
+    # @param max_urls [Integer] maximum URLs to crawl (required)
+    def create(url, domain, max_urls, **params)
+      raise ArgumentError, '"url" is required' if url.nil? || url.empty?
+      raise ArgumentError, '"domain" is required' if domain.nil? || domain.empty?
+      raise ArgumentError, '"max_urls" is required' if max_urls.nil?
+
+      body = JSON.generate({ url: url, domain: domain, max_urls: max_urls }.merge(params))
+      @client._post("/crawl/create", body, "application/json")
+    end
+
+    def info(id)
+      @client._get("/crawl/info", { id: id })
+    end
+
+    def list(**params)
+      @client._get("/crawl/list", params)
+    end
+
+    def cancel(id)
+      body = JSON.generate({ id: id })
+      @client._post("/crawl/cancel", body, "application/json")
+    end
+
+    def wait_for(id, interval: 2.0, timeout: 120.0)
+      deadline = Time.now + timeout
+      loop do
+        c = info(id)
+        return c if %w[finished error].include?(c["status"])
+        raise TimeoutError.new(id, (timeout * 1000).to_i) if Time.now + interval > deadline
+
+        sleep interval
+      end
     end
   end
 

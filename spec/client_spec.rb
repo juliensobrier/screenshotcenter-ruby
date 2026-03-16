@@ -74,6 +74,7 @@ class ClientTest < Minitest::Test
     assert_instance_of(ScreenshotCenter::ScreenshotNamespace, c.screenshot)
     assert_instance_of(ScreenshotCenter::BatchNamespace, c.batch)
     assert_instance_of(ScreenshotCenter::AccountNamespace, c.account)
+    assert_instance_of(ScreenshotCenter::CrawlNamespace, c.crawl)
   end
 
   # ── screenshot.create ─────────────────────────────────────────────────────────
@@ -255,6 +256,60 @@ class ClientTest < Minitest::Test
     proc_shot = SHOT.merge("status" => "processing")
     c         = make_client(Array.new(10, json_ok(proc_shot)))
     assert_raises(ScreenshotCenter::TimeoutError) { c.wait_for(1001, interval: 0.001, timeout: 0.001) }
+  end
+
+  # ── steps / trackers serialization ───────────────────────────────────────
+
+  def test_steps_serialized_as_json
+    steps = [{ "command" => "click", "element" => "#accept" }, { "command" => "sleep", "value" => 2 }]
+    c, calls = capture_client([json_ok(SHOT)])
+    c.screenshot.create("https://example.com", steps: steps)
+    url = calls[0][:url]
+    assert_includes url, "steps="
+    uri = URI.parse(url)
+    params = URI.decode_www_form(uri.query).to_h
+    decoded = JSON.parse(params["steps"])
+    assert_equal steps, decoded
+  end
+
+  def test_trackers_serialized_as_json
+    trackers = [{ "id" => "ga", "name" => "GA", "value" => "UA-12345" }]
+    c, calls = capture_client([json_ok(SHOT)])
+    c.screenshot.create("https://example.com", trackers: trackers)
+    url = calls[0][:url]
+    uri = URI.parse(url)
+    params = URI.decode_www_form(uri.query).to_h
+    decoded = JSON.parse(params["trackers"])
+    assert_equal trackers, decoded
+  end
+
+  def test_primitive_array_expanded_as_repeated_keys
+    c, calls = capture_client([json_ok(SHOT)])
+    c.screenshot.create("https://example.com", tag: ["homepage", "prod"])
+    url = calls[0][:url]
+    uri = URI.parse(url)
+    tags = URI.decode_www_form(uri.query).select { |k, _| k == "tag" }.map(&:last)
+    assert_equal ["homepage", "prod"], tags
+  end
+
+  def test_steps_not_stringified_as_ruby_inspect
+    steps = [{ "command" => "click", "element" => "button" }]
+    c, calls = capture_client([json_ok(SHOT)])
+    c.screenshot.create("https://example.com", steps: steps)
+    url = calls[0][:url]
+    refute_includes url, "%3D%3E"
+    refute_includes url, "=>"
+  end
+
+  def test_hash_param_serialized_as_json
+    geo = { "lat" => 48.8566, "lon" => 2.3522 }
+    c, calls = capture_client([json_ok(SHOT)])
+    c.screenshot.create("https://example.com", geo_overrides: geo)
+    url = calls[0][:url]
+    uri = URI.parse(url)
+    params = URI.decode_www_form(uri.query).to_h
+    decoded = JSON.parse(params["geo_overrides"])
+    assert_equal geo, decoded
   end
 
   # ── batch.create ─────────────────────────────────────────────────────────────
